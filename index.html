@@ -540,6 +540,34 @@
         </div>
     </div>
 
+    <!-- Subject History Modal -->
+    <div id="subject-history-modal" class="fixed inset-0 bg-black/60 z-[70] hidden flex items-center justify-center p-4 backdrop-blur-sm">
+        <div class="bg-white dark:bg-gray-800 w-full max-w-lg rounded-2xl shadow-xl overflow-hidden border border-gray-200 dark:border-gray-700">
+            <div class="p-4 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center">
+                <h3 id="sh-title" class="font-bold text-gray-900 dark:text-white truncate pr-2">学習履歴</h3>
+                <button onclick="closeSubjectHistory()" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"><i class="fa-solid fa-xmark text-lg"></i></button>
+            </div>
+            <div class="p-4 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <select id="sh-period-select" onchange="renderSubjectHistory()" class="bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-lg px-2.5 py-1.5 text-xs font-medium">
+                        <option value="day">1日（時間別）</option>
+                        <option value="week" selected>1週間（7日）</option>
+                        <option value="4weeks">4週間（28日）</option>
+                    </select>
+                    <div class="flex items-center space-x-2">
+                        <button onclick="changeShDate(-1)" class="p-1.5 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"><i class="fa-solid fa-chevron-left text-xs"></i></button>
+                        <span id="sh-date-display" class="text-xs font-bold text-gray-700 dark:text-gray-300"></span>
+                        <button onclick="changeShDate(1)" class="p-1.5 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"><i class="fa-solid fa-chevron-right text-xs"></i></button>
+                    </div>
+                    <span id="sh-total" class="text-xs font-bold text-sky-600 dark:text-sky-400">合計: 0分</span>
+                </div>
+                <div class="relative h-56 w-full">
+                    <canvas id="sh-chart"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Move Toast Notification -->
     <div id="move-toast" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[90] hidden bg-gray-900/95 dark:bg-gray-700/95 text-white px-4 py-2.5 rounded-xl shadow-xl border border-white/10 text-xs font-bold flex items-center space-x-2 pointer-events-none transition-all">
         <i class="fa-solid fa-folder-open text-emerald-400"></i>
@@ -632,25 +660,115 @@
             }
         }
 
+        function normalizeOxStatus(val) {
+            if (!val) return null;
+            const s = String(val).trim().toLowerCase();
+            if (s === 'o' || s === '〇' || s === '○' || s === '◯') return 'o';
+            if (s === 't' || s === '△' || s === '▲') return 't';
+            if (s === 'x' || s === '×' || s === '✕' || s === '✖') return 'x';
+            return null;
+        }
+
+        function normalizeLogEntry(l) {
+            if (!l || typeof l !== 'object') return null;
+            const startMs = typeof l.startTime === 'number' ? l.startTime : null;
+            const endMs = typeof l.endTime === 'number' ? l.endTime : null;
+
+            const dateStr = l.date
+                || l.dateStr
+                || (startMs ? formatDateYMD(new Date(startMs)) : getTodayStr());
+
+            const startTimeStr = typeof l.startTime === 'string'
+                ? l.startTime
+                : (startMs ? formatTimeHM(startMs) : '--:--');
+
+            const endTimeStr = typeof l.endTime === 'string'
+                ? l.endTime
+                : (endMs ? formatTimeHM(endMs) : '--:--');
+
+            let durationMinutes = 0;
+            if (l.durationMinutes !== undefined && l.durationMinutes !== null) {
+                durationMinutes = Math.max(1, Math.round(Number(l.durationMinutes)));
+            } else if (l.durationSec !== undefined && l.durationSec !== null) {
+                durationMinutes = Math.max(1, Math.round(Number(l.durationSec) / 60));
+            } else if (startMs && endMs && endMs > startMs) {
+                durationMinutes = Math.max(1, Math.round((endMs - startMs) / 60000));
+            } else {
+                durationMinutes = 1;
+            }
+
+            return {
+                id: l.id || generateId('log'),
+                subjectId: l.subjectId || '',
+                subjectName: l.subjectName || '不明な科目',
+                date: dateStr,
+                startTime: startTimeStr,
+                endTime: endTimeStr,
+                timeRanges: l.timeRanges || '',
+                durationMinutes,
+                memo: l.memo ? String(l.memo) : ''
+            };
+        }
+
+        function normalizeActiveTimer(t) {
+            if (!t || typeof t !== 'object') return null;
+            if (typeof t.startTime === 'number') return t;
+            // Legacy activeTimer format conversion
+            const firstStart = Number(t.firstStartTime || t.lastStartTime || Date.now());
+            const accMs = Number(t.accumulatedSec || 0) * 1000;
+            const isPaused = t.status === 'paused';
+            const now = Date.now();
+            if (isPaused) {
+                return {
+                    subjectId: t.subjectId,
+                    subjectName: t.subjectName,
+                    startTime: firstStart,
+                    pausedAt: now,
+                    pausedMs: Math.max(0, now - firstStart - accMs),
+                    lastPulseMinute: Math.floor(accMs / 60000),
+                    segments: [{ start: firstStart, end: firstStart + accMs }]
+                };
+            } else {
+                const lastStart = Number(t.lastStartTime || now);
+                return {
+                    subjectId: t.subjectId,
+                    subjectName: t.subjectName,
+                    startTime: firstStart,
+                    pausedAt: null,
+                    pausedMs: Math.max(0, lastStart - firstStart - accMs),
+                    lastPulseMinute: Math.floor(accMs / 60000),
+                    segments: [{ start: firstStart, end: null }]
+                };
+            }
+        }
+
         function loadData() {
             try {
                 const raw = localStorage.getItem(STORAGE_KEY);
                 if (!raw) return;
                 const parsed = JSON.parse(raw);
                 const base = defaultAppData();
+                const mergedSettings = { ...base.settings, ...(parsed.settings || {}) };
+
+                const normalizedLogs = Array.isArray(parsed.logs)
+                    ? parsed.logs.map(normalizeLogEntry).filter(Boolean)
+                    : [];
+
                 appData = {
                     ...base,
                     ...parsed,
-                    settings: { ...base.settings, ...(parsed.settings || {}) },
+                    settings: mergedSettings,
                     dailyGoals: parsed.dailyGoals || {},
                     folders: Array.isArray(parsed.folders) ? parsed.folders : [],
                     subjects: Array.isArray(parsed.subjects) ? parsed.subjects : [],
-                    logs: Array.isArray(parsed.logs) ? parsed.logs : [],
+                    logs: normalizedLogs,
                     customTrackers: Array.isArray(parsed.customTrackers) ? parsed.customTrackers : [],
                     dailyTrackerLogs: parsed.dailyTrackerLogs || {},
+                    activeTimer: normalizeActiveTimer(parsed.activeTimer),
                     currentFolderId: parsed.currentFolderId || 'root'
                 };
-                // Migrate legacy single customGoalName if present
+
+                // Migrate legacy single customGoalName & dailyStatus if present
                 if (parsed.settings && parsed.settings.customGoalName && appData.customTrackers.length === 0) {
                     const legacyId = 'tracker_legacy_' + Date.now();
                     appData.customTrackers.push({
@@ -658,15 +776,32 @@
                         name: parsed.settings.customGoalName,
                         type: 'ox',
                         offset: Number(parsed.settings.cumulativeGoalCountOffset || 0),
-                        showInHeader: true
+                        showInHeader: parsed.settings.showHeaderStreak !== false
                     });
-                    if (parsed.dailyStatus) {
+                    if (parsed.dailyStatus && typeof parsed.dailyStatus === 'object') {
                         Object.entries(parsed.dailyStatus).forEach(([d, val]) => {
-                            if (!appData.dailyTrackerLogs[d]) appData.dailyTrackerLogs[d] = {};
-                            appData.dailyTrackerLogs[d][legacyId] = val;
+                            const norm = normalizeOxStatus(val);
+                            if (norm) {
+                                if (!appData.dailyTrackerLogs[d]) appData.dailyTrackerLogs[d] = {};
+                                appData.dailyTrackerLogs[d][legacyId] = norm;
+                            }
                         });
                     }
                 }
+
+                // Normalize any uppercase O/T/X values inside dailyTrackerLogs
+                Object.keys(appData.dailyTrackerLogs).forEach(d => {
+                    const dayObj = appData.dailyTrackerLogs[d];
+                    if (!dayObj || typeof dayObj !== 'object') return;
+                    Object.keys(dayObj).forEach(tid => {
+                        const trk = appData.customTrackers.find(x => x.id === tid);
+                        if (!trk || trk.type === 'ox') {
+                            const norm = normalizeOxStatus(dayObj[tid]);
+                            if (norm) dayObj[tid] = norm;
+                        }
+                    });
+                });
+
                 // Validate currentFolderId
                 if (appData.currentFolderId !== 'root' && !appData.folders.some(f => f.id === appData.currentFolderId)) {
                     appData.currentFolderId = 'root';
@@ -1004,7 +1139,6 @@
         }
 
         function handleItemHoldStart(e, type, id) {
-            // 別のアイテムを長押し中にフォルダをタップした場合は移動処理に回す
             if (holdingItem && holdingItem.id !== id && type === 'folder') {
                 return;
             }
@@ -1026,7 +1160,6 @@
                 holdDetectTimer = null;
             }
             if (!holdingItem) return;
-            // マルチタッチ時、ホールドしている指以外の指が離れただけならホールドを維持
             if (e && e.changedTouches && holdingItem.touchId !== null) {
                 const releasedHoldingFinger = Array.from(e.changedTouches).some(t => t.identifier === holdingItem.touchId);
                 if (!releasedHoldingFinger) return;
@@ -1043,7 +1176,6 @@
             if (holdingItem.type === 'folder' && isDescendantFolder(holdingItem.id, targetFolderId)) return;
             if (targetFolderId === appData.currentFolderId) return;
 
-            // 長押ししている指とは別の指でタップされた場合、即座にそのフォルダへ移動
             const isDifferentTouch = !e.changedTouches || holdingItem.touchId === null ||
                 Array.from(e.changedTouches).some(t => t.identifier !== holdingItem.touchId);
 
@@ -1568,7 +1700,6 @@
             if (!appData.activeTimer) return;
             const elapsedMs = getElapsedMs(appData.activeTimer);
 
-            // 5秒未満は短すぎるため記録不可の確認モーダルを表示
             if (elapsedMs < 5000) {
                 showModal(
                     '計測時間が短すぎます',
@@ -1587,7 +1718,6 @@
                 return;
             }
 
-            // モーダル表示中に裏でカウントが進まないようインターバルのみ停止（バーの色はオレンジに変えない）
             if (timerInterval) {
                 clearInterval(timerInterval);
                 timerInterval = null;
@@ -1606,7 +1736,6 @@
                 ? rawSegments[rawSegments.length - 1].end
                 : (appData.activeTimer.startTime + elapsedMs);
 
-            // 一時停止があった場合は、一時停止区間を除いた実稼働時間帯リストを作成
             const timeRanges = rawSegments.length > 1
                 ? rawSegments.map(seg => `${formatTimeHM(seg.start)}〜${formatTimeHM(seg.end)}`).join(', ')
                 : '';
@@ -1678,7 +1807,6 @@
             const beforeTodayMin = getDayTotalMinutes(today);
             const todayGoal = getGoalForDate(today);
 
-            // 手動で時間を編集した場合は開始時刻＋編集分数から終了時刻を再計算、未編集なら実測値を使用
             const isEdited = mins !== pendingTimerResult.originalMinutes;
             const startMs = appData.activeTimer ? appData.activeTimer.startTime : Date.now() - mins * 60000;
             const endTimeStr = isEdited ? formatTimeHM(startMs + mins * 60000) : pendingTimerResult.endTime;
@@ -1702,7 +1830,6 @@
             renderProgress();
             if (activeTab === 'logs') renderLogs();
 
-            // Check if today's goal was just achieved
             if (recordDate === today && todayGoal > 0 && beforeTodayMin < todayGoal && (beforeTodayMin + mins) >= todayGoal) {
                 setTimeout(() => {
                     triggerGoalCelebration();
@@ -2132,7 +2259,7 @@
                 const isSelected = dateStr === selectedLogDate;
                 const isToday = dateStr === todayStr;
                 const dayNum = parseInt(dateStr.split('-')[2], 10);
-                // 学習時間に応じたヒートマップ背景色（白文字が見やすい配色・目標達成日は鮮やかなエメラルドグリーン）
+
                 let bgClass = 'bg-gray-100 dark:bg-gray-700/60 text-gray-700 dark:text-white';
                 if (achieved) {
                     bgClass = 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white font-bold shadow-sm shadow-emerald-500/30';
@@ -2148,7 +2275,6 @@
                     ? 'ring-2 ring-amber-400 ring-offset-2 dark:ring-offset-gray-800'
                     : 'border border-transparent';
 
-                // カスタム達成記録バッジ
                 const dayTrk = appData.dailyTrackerLogs[dateStr] || {};
                 const badgesHtml = oxTrackers.map(t => {
                     const v = dayTrk[t.id];
@@ -2158,12 +2284,10 @@
                     return '';
                 }).join('');
 
-                // 学習時間表示（元のサイズより少し大きめに表示）
                 const timeHtml = mins > 0
                     ? `<span class="text-[11px] sm:text-xs font-bold text-white drop-shadow-sm mt-0.5 leading-tight tracking-tight w-full text-center whitespace-nowrap overflow-hidden text-ellipsis">${formatDurationCompact(mins)}</span>`
                     : '';
 
-                // 今日の赤丸ドット（右上バッジがある場合は左上に配置）
                 const todayDotPos = badgesHtml ? '-top-1 -left-1' : '-top-1 -right-1';
 
                 return `
@@ -2195,7 +2319,6 @@
             };
 
             if (periodVal === '1') {
-                // Hourly breakdown for selectedLogDate (0-23)
                 labels = Array.from({ length: 24 }, (_, i) => `${i}時`);
                 const dayLogs = appData.logs.filter(l => l.date === selectedLogDate);
                 if (!colorMode) {
@@ -2529,8 +2652,11 @@
                                 text: '復元する',
                                 className: 'px-4 py-2 bg-sky-500 hover:bg-sky-600 text-white rounded-lg text-sm font-bold',
                                 onClick: () => {
+                                    if (timerInterval) clearInterval(timerInterval);
+                                    timerInterval = null;
                                     localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
                                     loadData();
+                                    saveData();
                                     applyTheme();
                                     applyMobileMode();
                                     syncSettingsUI();
@@ -2539,6 +2665,11 @@
                                     renderItems();
                                     renderProgress();
                                     renderHeaderStreak();
+                                    if (appData.activeTimer) {
+                                        restoreActiveTimerIfAny();
+                                    } else {
+                                        document.getElementById('active-timer-bar').classList.add('hidden');
+                                    }
                                     if (activeTab === 'logs') renderLogs();
                                     showModal('復元完了', 'セーブデータを復元しました。', [{ text: 'OK' }]);
                                 }
